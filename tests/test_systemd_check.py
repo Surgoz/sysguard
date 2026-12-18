@@ -83,6 +83,35 @@ def test_unavailable_systemd_degrades_to_unknown(capsys):
     assert "systemctl" in systemd["message"]
 
 
+def test_a_systemctl_timeout_degrades_to_unknown_with_a_full_document(capsys):
+    # subprocess.TimeoutExpired is a SubprocessError, so host.run_systemctl_failed
+    # already converts it into SystemdUnavailable (#161). Pin that: a timeout
+    # must yield systemd/unknown and still print a complete JSON document.
+    import subprocess
+
+    from sysguard.host import run_systemctl_failed
+
+    def hanging(cmd):
+        raise subprocess.TimeoutExpired(cmd, 5)
+
+    with pytest.raises(SystemdUnavailable):
+        run_systemctl_failed(hanging)
+
+    class TimeoutReader(Reader):
+        def failed_units(self):
+            try:
+                run_systemctl_failed(hanging)
+            except SystemdUnavailable as exc:
+                raise SystemdUnavailable(str(exc)) from exc
+
+    run(["--format", "json", "--fail-on", "none", "--with-systemd"], reader=TimeoutReader())
+    document = json.loads(capsys.readouterr().out)
+    assert set(document) == {"schema_version", "summary", "findings"}
+    systemd = next(f for f in document["findings"] if f["check"] == "systemd")
+    assert systemd["severity"] == "unknown"
+    assert "timed out" in systemd["message"]
+
+
 @pytest.mark.parametrize("fail_on, expected_code", [("unknown", 1), ("none", 0)])
 def test_systemctl_timeout_preserves_json_report(capsys, fail_on, expected_code):
     def timeout(cmd):

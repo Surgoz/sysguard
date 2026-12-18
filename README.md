@@ -11,6 +11,7 @@ Read-only Linux health and security checks. No writes, no shell calls, no third-
 | `disk` | `shutil.disk_usage` | filesystem at/above 85% (critical at 95%); detail includes the checked path and byte totals |
 | `ssh.*` | `/etc/ssh/sshd_config` + `Include` drop-ins | `PermitRootLogin yes`, `PasswordAuthentication yes`, `X11Forwarding yes`, `KbdInteractiveAuthentication yes` (and its deprecated alias), `PermitEmptyPasswords yes` |
 | `systemd.failed` | `systemctl --failed --no-legend --plain` (opt-in) | one warning per failed unit; `detail` includes `load`, `active` and `sub` when available |
+| `systemd.masked_wanted` | one-level read of `*.wants/` under the unit directories (opt-in with `--with-systemd`) | one warning per unit that is masked (a symlink to `/dev/null`) yet still wanted by a target: systemd tries to start it every boot and it can never start, and `systemctl --failed` never lists it. `detail` includes `unit` and the `path` of the wants symlink. No subprocess, no recursion |
 | `perms` / `perms.world_writable` / `perms.group_writable` | `os.lstat` on a small path list (opt-in) | one warning per world-writable directory without the sticky bit; with `--perms-group-writable`, also one per group-writable directory without it. `detail` includes `path`, octal `mode` and `owner` (plus `group` for the group warning). Missing paths are `unknown`; a configured symlink is `unknown` with `detail.reason="symlink"` (never followed); if a world-writable or group-writable directory lacks an integer `st_uid` or `st_gid` (missing, `None` or another non-integer value), it is `unknown` with `detail.reason="missing-owner-info"`. Regular files are skipped. This is a targeted check with no filesystem walk. |
 
 ## Usage
@@ -35,10 +36,18 @@ It performs one `lstat` per configured path, with no descent, no symlink followi
 
 `--fail-on` accepts `none`, `unknown`, `warning`, or `critical`. Exit code is `1` only when a finding meets the chosen threshold, so sysguard is safe to use in CI. `unknown` is the strict mode for CI: a check that could not be audited (an unreadable `sshd_config`, an unusable disk total) also exits `1`, so a host cannot pass with a green job when nothing was measured. Use `--quiet --fail-on unknown --format json` to keep the JSON report and the exit code without the text output. `--quiet` suppresses output while keeping the exit code. The [JSON contract](docs/json-schema.md) documents `schema_version`, fields, severities, and exit codes.
 
+A suggested CI gate that runs the full opt-in surface and fails on anything not audited:
+
+```sh
+python3 -m sysguard --with-systemd --with-perms --format sarif --fail-on unknown > sysguard.sarif
+```
+
+`--with-*` adds the opt-in checks to the default set (`--only` replaces it instead), and `--format sarif` feeds GitHub code scanning directly ([#160](https://github.com/lumen482/sysguard/issues/160)).
+
 | Flag | Meaning |
 |---|---|
 | `--version` | Print the package version and the JSON schema version, then exit `0` without running any check. |
-| `--format text` / `--format json` | Human-readable output or a machine-readable report. |
+| `--format text` / `--format json` / `--format sarif` | Human-readable output, a machine-readable report, or a SARIF 2.1.0 log for GitHub code scanning and CI dashboards. `sarif` maps `critical` to `error`, `warning` and `unknown` to `warning`, and `ok` to `note`; `--fail-on` keeps its meaning in all three. |
 | `--fail-on none` / `unknown` / `warning` / `critical` | Minimum severity that produces exit code `1`. `unknown` also fails on a finding that could not be audited. |
 | `--disk-path PATH` | Filesystem to measure (default `/`). |
 | `--only CHECKS` | Comma-separated subset of `memory,load,disk,ssh,systemd,perms`; replaces the default set, so `--only systemd`/`perms` runs them without `--with-*`. |
